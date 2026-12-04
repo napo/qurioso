@@ -1,57 +1,36 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import {
-  Users,
-  Play,
-  SkipForward,
-  RotateCcw,
-  Trophy,
-  ArrowRight,
-  Sparkles,
-  Bot,
-  ExternalLink,
-  Volume2,
-  VolumeX,
-  Clock,
-  CheckCircle,
-  XCircle,
-  HelpCircle,
-  Maximize2,
-  Minimize2,
-  QrCode,
-  Radio,
-  Wifi,
-  Smartphone,
-  Globe,
-  X,
-  GripVertical,
-  Shuffle
-} from 'lucide-react';
+import { Users, Maximize2, Minimize2, QrCode, Wifi, Globe, X, GripVertical } from 'lucide-react';
 import { Quiz, GameSession, Player, Question, type Team } from '../../types/quiz';
-import { assignTeams, makeTeams, randomlyAssignTeams } from '../../services/teams';
-import { TeamRanking } from '../leaderboard/TeamRanking';
+import { assignTeams } from '../../services/teams';
 import { SharedDevice } from '../common/SharedDevice';
-import { gameSync, BOT_PLAYERS, generateBotAnswer, ServerInfo } from '../../services/gameSync';
+import { gameSync, ServerInfo } from '../../services/gameSync';
 import { sounds } from '../../services/soundEffects';
-import { OPTION_COLORS, SHAPE_ICONS, COLOR_KEYS, SHAPE_KEYS } from '../../utils/quizStyles';
 import { QRCodeDisplay } from '../common/QRCodeDisplay';
 import { JoinInstructions } from '../common/JoinInstructions';
 import { getSessionJoinAddresses } from '../../utils/connectionUrl';
 import { FinalPodium } from '../leaderboard/FinalPodium';
-import { questionReport, reviewQuiz, type QuestionReport } from '../../services/gameReport';
-import { chosenIds, displayOrder, isScored, type Choice } from '../../services/questionTypes';
+import { questionReport, reviewQuiz } from '../../services/gameReport';
+import { isScored, type Choice } from '../../services/questionTypes';
 import { applyPlayerAnswer, publicQuestion } from '../../services/sessionState';
 import { HostVideoPlayer, type HostVideoControls } from '../video/HostVideoPlayer';
 import { quizCheckpoints } from '../../services/videoQuiz';
-import { ImageCredit } from '../common/ImageCredit';
-import { FallbackImage } from '../common/FallbackImage';
 import { useLanguage } from '../../context/LanguageContext';
-import { QuriosoIcon, BRAND_COLORS } from '../common/QuriosoLogo';
+import { QuriosoIcon } from '../common/QuriosoLogo';
 import { useInternetSharing } from './useInternetSharing';
 import { InternetSharingPanel } from './InternetSharingPanel';
 import { lobbyTranslations } from '../../i18n/lobby';
 import { fill } from '../../i18n/format';
 import { gameExperienceTranslations } from '../../i18n/gameExperience';
 import { sharingTranslations } from '../../i18n/internetSharing';
+import { useFullscreen } from './useFullscreen';
+import { useQuestionReports } from './useQuestionReports';
+import { useBots } from './useBots';
+import { useTeamEditing } from './useTeamEditing';
+import { HostLobby } from './HostLobby';
+import { HostCountdown } from './HostCountdown';
+import { HostQuestion } from './HostQuestion';
+import { HostQuestionResults } from './HostQuestionResults';
+import { HostLeaderboard } from './HostLeaderboard';
 
 interface HostScreenProps {
   quiz: Quiz;
@@ -59,11 +38,6 @@ interface HostScreenProps {
   recoveredSession?: GameSession;
   /** Ends this game and opens the classroom review of the questions the class got wrong. */
   onReview?: (quiz: Quiz) => void;
-}
-
-const reportKey = (pin: string) => `qurioso_game_report_${pin}`;
-function readReports(pin: string): Record<string, QuestionReport> {
-  try { return JSON.parse(window.sessionStorage.getItem(reportKey(pin)) || '{}'); } catch { return {}; }
 }
 
 export const HostScreen: React.FC<HostScreenProps> = ({ quiz: sourceQuiz, onExit, recoveredSession, onReview }) => {
@@ -88,26 +62,13 @@ export const HostScreen: React.FC<HostScreenProps> = ({ quiz: sourceQuiz, onExit
   const [teams, setTeams] = useState<Team[] | undefined>(recoveredSession?.teams);
   // Participants who joined from the same browser, as reported by the server: a hint, not a proof.
   const [sharedDevices, setSharedDevices] = useState<Record<string, string[]>>({});
-  const [teamNameDrafts, setTeamNameDrafts] = useState<Record<string, string>>({});
-  const [draggedPlayerId, setDraggedPlayerId] = useState<string>();
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState<number>(recoveredSession?.currentQuestionIndex || 0);
   const [questionStartTime, setQuestionStartTime] = useState<number>(recoveredSession?.questionStartTime || 0);
   const [timeRemaining, setTimeRemaining] = useState<number>(recoveredSession?.timeRemaining || 20);
   const [currentAnswers, setCurrentAnswers] = useState<GameSession['answersForCurrentQuestion']>(recoveredSession?.answersForCurrentQuestion || {});
   const [countdownNum, setCountdownNum] = useState<number>(3);
   const [showQRModal, setShowQRModal] = useState<boolean>(false);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const screen = useRef<HTMLDivElement>(null);
-  const [fullscreenError, setFullscreenError] = useState(false);
-  useEffect(() => {
-    const element = screen.current;
-    const update = () => setIsFullscreen(document.fullscreenElement === element);
-    document.addEventListener('fullscreenchange', update);
-    return () => { document.removeEventListener('fullscreenchange', update); if (document.fullscreenElement === element) void document.exitFullscreen?.().catch(() => {}); };
-  }, []);
-  useEffect(() => {
-    setTeamNameDrafts(Object.fromEntries((teams ?? []).map(team => [team.id, team.name])));
-  }, [teams]);
+  const { screen, isFullscreen, fullscreenError, toggleFullscreen } = useFullscreen();
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const [selectedAddress, setSelectedAddress] = useState('');
   const sharing = useInternetSharing(pin);
@@ -115,12 +76,7 @@ export const HostScreen: React.FC<HostScreenProps> = ({ quiz: sourceQuiz, onExit
   const [showSharing, setShowSharing] = useState(() => sharing.available && !recoveredSession);
   const sharingText = sharingTranslations[language];
   useEffect(() => { if (sharing.state.phase === 'active') setShowSharing(false); }, [sharing.state.phase]);
-  // Per-question results for the final report, kept in this tab so a presenter reload does not lose them.
-  const [reports, setReports] = useState<Record<string, QuestionReport>>(() => recoveredSession ? readReports(recoveredSession.pin) : {});
-  const saveReports = (next: Record<string, QuestionReport>) => {
-    setReports(next);
-    try { window.sessionStorage.setItem(reportKey(pin), JSON.stringify(next)); } catch { /* The report stays in memory. */ }
-  };
+  const { reports, saveReports, forgetReports } = useQuestionReports(pin, Boolean(recoveredSession));
   const publicUrl = sharing.state.phase === 'active' && sharing.state.pin === pin ? sharing.state.url : undefined;
   const joinAddresses = getSessionJoinAddresses(window.location.origin, serverInfo, sharing.state, pin);
   const joinAddress = publicUrl || (joinAddresses.includes(selectedAddress) ? selectedAddress : joinAddresses[0] || '');
@@ -258,6 +214,15 @@ export const HostScreen: React.FC<HostScreenProps> = ({ quiz: sourceQuiz, onExit
     broadcastCurrentSession({ ...next, status: current.status });
   };
 
+  const teamEditing = useTeamEditing({
+    teams, teamNames: lobby.teamNames, snapshot: () => sessionRef.current, publish: broadcastCurrentSession });
+  const { draggedPlayerId, setDraggedPlayerId, moveToTeam, startPlayerDrag } = teamEditing;
+  const { addBot: handleAddBot } = useBots({
+    pin, isVideo, status, questionIndex: currentQuestionIndex, question: currentQuestion, players,
+    currentPlayers: () => sessionRef.current.players,
+    addPlayers: next => void broadcastCurrentSession({ players: next }),
+    answer: handlePlayerAnswerReceived });
+
   const handleExit = async (then: () => void = onExit) => {
     if (endingRef.current) return;
     endingRef.current = true;
@@ -265,7 +230,7 @@ export const HostScreen: React.FC<HostScreenProps> = ({ quiz: sourceQuiz, onExit
     setEnding(true);
     await sharing.release();
     await gameSync.removeSession(pin);
-    try { window.sessionStorage.removeItem(reportKey(pin)); } catch { /* Nothing stored. */ }
+    forgetReports();
     then();
   };
 
@@ -278,40 +243,6 @@ export const HostScreen: React.FC<HostScreenProps> = ({ quiz: sourceQuiz, onExit
   const reportList = Object.values(reports);
   const review = onReview ? reviewQuiz(sourceQuiz, reportList, fill(lobby.reviewTitle, { title: sourceQuiz.title })) : undefined;
 
-  // Launch Countdown
-  /** Teams for this game, or none. Participants of a removed team are left without one until the start. */
-  const changeTeams = (count: number) => {
-    const next = count ? makeTeams(count, lobby.teamNames) : undefined, ids = new Set(next?.map(team => team.id));
-    const players = Object.fromEntries(Object.entries(sessionRef.current.players).map(([id, { teamId, ...player }]) =>
-      [id, teamId && ids.has(teamId) ? { ...player, teamId } : player]));
-    void broadcastCurrentSession({ teams: next, players });
-  };
-  const moveToTeam = (playerId: string, teamId: string) => {
-    const player = sessionRef.current.players[playerId];
-    if (!player) return;
-    const { teamId: _previousTeam, ...unassigned } = player;
-    void broadcastCurrentSession({ players: { ...sessionRef.current.players, [playerId]: teamId ? { ...player, teamId } : unassigned } });
-  };
-  const renameTeam = (teamId: string, name: string) => {
-    const clean = name.trim();
-    if (!clean || !sessionRef.current.teams) return;
-    void broadcastCurrentSession({ teams: sessionRef.current.teams.map(team => team.id === teamId ? { ...team, name: clean } : team) });
-  };
-  const randomizeTeams = () => {
-    const current = sessionRef.current;
-    if (current.teams) void broadcastCurrentSession({ players: randomlyAssignTeams(current.players, current.teams) });
-  };
-  const startPlayerDrag = (event: React.DragEvent, player: Player) => {
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', player.id);
-    setDraggedPlayerId(player.id);
-  };
-  const dropPlayer = (event: React.DragEvent, teamId: string) => {
-    event.preventDefault();
-    const playerId = event.dataTransfer.getData('text/plain') || draggedPlayerId;
-    if (playerId) moveToTeam(playerId, teamId);
-    setDraggedPlayerId(undefined);
-  };
   const playerCard = (player: Player) => <div key={player.id}
     className={`bg-surface-soft hover:bg-surface-hover border border-line p-3 rounded-xl flex items-center gap-2.5 transition transform hover:-translate-y-0.5 shadow-md ${draggedPlayerId === player.id ? 'opacity-50' : ''}`}>
     {teams && <button type="button" draggable aria-label={fill(lobby.dragPlayer, { name: player.name || player.nickname })}
@@ -437,55 +368,6 @@ export const HostScreen: React.FC<HostScreenProps> = ({ quiz: sourceQuiz, onExit
     return broadcastCurrentSession({ status: 'finished' });
   };
 
-  // Add sample bot players for fast live testing
-  const handleAddBot = () => {
-    const existingCount = Object.keys(players).length;
-    const botTemplate = BOT_PLAYERS[existingCount % BOT_PLAYERS.length];
-    const botId = `bot_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const newBot: Player = {
-      id: botId,
-      name: `${botTemplate.name}`,
-      nickname: `${botTemplate.name}`,
-      avatar: botTemplate.avatar,
-      score: 0,
-      streak: 0,
-      isBot: true,
-      connectedAt: Date.now(),
-    };
-
-    sounds.playSelect();
-    broadcastCurrentSession({ players: { ...sessionRef.current.players, [botId]: newBot } });
-  };
-
-  // Automatically answer for bots when a question starts
-  useEffect(() => {
-    if (status !== 'question' || !currentQuestion) return;
-
-    const botList = Object.values(players).filter((p) => p.isBot);
-    const timeouts: any[] = [];
-
-    botList.forEach((bot) => {
-      const delay = Math.floor(1500 + Math.random() * ((currentQuestion.timeLimit - 2) * 1000));
-      const t = setTimeout(() => {
-        const { timeTakenMs, ...choice } = generateBotAnswer(currentQuestion, bot);
-        if (isVideo) void gameSync.submitBotAnswer(pin, bot.id, currentQuestion.id, choice);
-        else handlePlayerAnswerReceived(bot.id, choice, timeTakenMs);
-      }, delay);
-      timeouts.push(t);
-    });
-
-    return () => timeouts.forEach((t) => clearTimeout(t));
-  }, [status, currentQuestionIndex]);
-
-  // Fullscreen toggle
-  const toggleFullscreen = () => {
-    setFullscreenError(false);
-    const request = document.fullscreenElement === screen.current
-      ? document.exitFullscreen?.() : screen.current?.requestFullscreen?.();
-    if (request) void request.catch(() => setFullscreenError(true));
-    else setFullscreenError(true);
-  };
-
   const playerCount = Object.keys(players).length;
   const answersCount = Object.keys(currentAnswers).length;
 
@@ -591,348 +473,32 @@ export const HostScreen: React.FC<HostScreenProps> = ({ quiz: sourceQuiz, onExit
         </div>}
         {/* LOBBY VIEW */}
         {status === 'lobby' && (
-          <div className="w-full max-w-none flex flex-col items-center">
-            <div className="host-lobby-banner w-full grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] gap-4 items-center bg-white border-2 border-line rounded-2xl p-4 shadow-lg mb-3">
-              <div className="min-w-0 space-y-3">
-                <div data-session-access={publicUrl ? 'public' : 'lan'} role="status" aria-live="polite" className={accessNotice ? `rounded-xl border px-3 py-2 ${publicUrl ? 'border-emerald-300 bg-emerald-50 text-emerald-900' : sharingFailed ? 'border-rose-300 bg-rose-50 text-rose-900' : 'border-line bg-surface-soft text-petrolio'}` : undefined}>
-                  {accessNotice && <><p className="font-black">{publicUrl ? sharingText.publicAccess : sharingText.lanAccess}</p>
-                  <p className="text-sm">{accessHelp}</p></>}
-                </div>
-                {joinInstructions}
-                {/* Host Controls */}
-                <div className="flex flex-wrap items-center gap-3 pt-2">
-                  <button
-                    onClick={handleStartCountdown}
-                    disabled={playerCount === 0 || (isVideo && !videoReady)}
-                    className="btn-primary px-8 py-3.5 rounded-2xl font-black text-base flex items-center gap-2.5 shadow-md transition cursor-pointer"
-                  >
-                    <Play className="w-5 h-5 fill-current" />
-                    <span>{isVideo ? lobby.startVideo : lobby.start}</span>
-                  </button>
-
-                  <label className="flex items-center gap-2 text-sm font-bold text-petrolio">{lobby.teams}
-                    <select value={teams?.length ?? 0} onChange={event => changeTeams(Number(event.target.value))} className="rounded-lg border border-line bg-white px-2 py-1 text-ink">
-                      <option value={0}>{lobby.noTeams}</option>
-                      {[2, 3, 4, 5, 6].map(n => <option key={n} value={n}>{n}</option>)}
-                    </select>
-                  </label>
-                  {teams && <p className="w-full text-xs text-muted">{lobby.teamsHint}</p>}
-                  <button
-                    onClick={handleAddBot}
-                    className="btn-quiet px-2 py-3 text-sm flex items-center gap-2 cursor-pointer"
-                    title={lobby.botsTitle}
-                  >
-                    <Bot className="w-4 h-4" />
-                    <span>{lobby.addBots}</span>
-                  </button>
-                  {(playerCount === 0 || (isVideo && !videoReady)) && <p className="w-full text-sm text-muted">{playerCount === 0 ? lobby.waitPlayer : lobby.waitVideo}</p>}
-                </div>
-              </div>
-
-              {/* QR Code Presentation */}
-              <div className="host-lobby-qr flex flex-col items-center justify-center gap-2">
-                <p className="font-bold text-petrolio">{lobby.orScan}</p>
-                <QRCodeDisplay pin={pin} baseUrl={joinAddress} size={190} showDetails={false} />
-                <p className="text-sm text-muted">{lobby.pinFilled}</p>
-              </div>
-            </div>
-
-            {/* Players Lobby Wall */}
-            <div className="host-lobby-players w-full bg-white border border-line rounded-2xl p-3">
-              <div className="flex items-center justify-between mb-4 pb-3 border-b border-line">
-                <div className="flex items-center gap-2">
-                  <Users className="w-5 h-5 text-accent-ink" />
-                  <h3 className="font-bold text-ink text-base">
-                    {fill(lobby.lobbyPlayers, { count: playerCount })}
-                  </h3>
-                </div>
-                <div className="flex items-center gap-3">
-                  {playerCount === 0 && <span className="text-xs text-muted animate-pulse">{lobby.waitingPlayers}</span>}
-                  {teams && <button type="button" onClick={randomizeTeams} disabled={playerCount === 0}
-                    className="btn-quiet px-3 py-2 text-sm flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
-                    <Shuffle className="w-4 h-4" aria-hidden="true" />
-                    <span>{lobby.randomizeTeams}</span>
-                  </button>}
-                </div>
-              </div>
-
-              {playerCount === 0 ? (
-                <div className="py-2 flex flex-col items-center justify-center text-center text-muted">
-                  <div className="hidden">
-                    <Smartphone className="w-8 h-8 text-accent-ink animate-bounce" />
-                  </div>
-                  <p className="font-semibold text-ink">{lobby.noPlayers}</p>
-                  {!accessNotice && <p className="text-xs text-muted mt-1 max-w-sm">{accessHelp}</p>}
-                </div>
-              ) : (
-                teams ? <div className="host-team-list grid gap-3 md:grid-cols-2">
-                  {[...teams.map(team => ({ key: team.id, team, members: Object.values(players).filter(player => player.teamId === team.id) })),
-                    { key: 'none', team: undefined, members: Object.values(players).filter(player => !player.teamId || !teams.some(team => team.id === player.teamId)) }]
-                    .map(group => <section key={group.key} aria-label={group.team?.name ?? lobby.noTeam}
-                      onDragOver={event => event.preventDefault()} onDrop={event => dropPlayer(event, group.team?.id ?? '')}
-                      className={`rounded-xl border-2 p-2 ${group.team ? OPTION_COLORS[group.team.color].border : 'border-dashed border-line'}`}>
-                      <div className="flex items-start justify-between gap-2 mb-2">
-                        <h4 className="font-black text-sm text-ink">{group.team?.name ?? lobby.noTeam} · {fill(lobby.teamMembers, { n: group.members.length })}</h4>
-                        {group.team && <form className="flex min-w-0 items-center gap-1" onSubmit={event => {
-                          event.preventDefault();
-                          renameTeam(group.team!.id, teamNameDrafts[group.team!.id] ?? group.team!.name);
-                        }}>
-                          <input aria-label={fill(lobby.teamName, { name: group.team.name })} maxLength={40} required value={teamNameDrafts[group.team.id] ?? group.team.name}
-                            onChange={event => setTeamNameDrafts(previous => ({ ...previous, [group.team!.id]: event.target.value }))}
-                            className="w-28 min-w-0 rounded-lg border border-line bg-white px-2 py-1 text-xs font-normal" />
-                          <button type="submit" className="rounded-lg border border-line bg-white px-2 py-1 text-xs font-bold">{lobby.saveTeamName}</button>
-                        </form>}
-                      </div>
-                      <div className="host-player-list grid grid-cols-1 sm:grid-cols-2 gap-2">{group.members.map(playerCard)}</div>
-                      {!group.members.length && <p className="py-2 text-center text-xs text-muted">{lobby.dropPlayerHere}</p>}
-                    </section>)}
-                </div> : <div className="host-player-list grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
-                  {Object.values(players).map(playerCard)}
-                </div>
-              )}
-            </div>
-          </div>
+          <HostLobby lobby={lobby} pin={pin} isVideo={isVideo} videoReady={videoReady} players={players} teams={teams} joinInstructions={joinInstructions} joinAddress={joinAddress}
+            access={{ kind: publicUrl ? 'public' : 'lan', failed: sharingFailed, notice: accessNotice, title: publicUrl ? sharingText.publicAccess : sharingText.lanAccess, help: accessHelp }}
+            team={teamEditing} renderPlayer={playerCard} onStart={handleStartCountdown} onAddBot={handleAddBot} />
         )}
 
         {recoveredSession && status === 'countdown' && <button className="btn-primary rounded-xl px-6 py-3" onClick={handleStartCountdown}>{lobby.resumeStart}</button>}
         {/* COUNTDOWN VIEW */}
         {status === 'countdown' && (
-          <div className="flex flex-col items-center justify-center py-20 animate-fade-in">
-            <span className="text-sm font-black uppercase tracking-widest text-accent-ink mb-4">
-              {lobby.getReady}
-            </span>
-            <div className="w-48 h-48 rounded-full bg-petrolio/30 border-4 border-mandarino flex items-center justify-center shadow-lg shadow-mandarino/30 animate-pulse">
-              <span className="font-mono font-black text-8xl text-ink">
-                {countdownNum}
-              </span>
-            </div>
-          </div>
+          <HostCountdown lobby={lobby} count={countdownNum} />
         )}
 
         {/* ACTIVE QUESTION VIEW */}
         {status === 'question' && currentQuestion && (
-          <div className="host-question w-full max-w-5xl flex flex-col gap-3">
-            {/* Question Header & Clock */}
-            <div className="host-question-heading bg-white border border-line rounded-2xl p-4 shadow-lg flex flex-col md:flex-row items-center justify-between gap-3">
-              <div className="flex-1">
-                <span className="text-xs uppercase font-extrabold text-accent-ink tracking-wider mb-2 block">
-                  {fill(lobby.questionOfTotal, { n: currentQuestionIndex + 1, total: totalQuestions })}
-                </span>
-                <h2 className="host-question-title text-2xl md:text-3xl font-black text-ink leading-snug">
-                  {currentQuestion.text}
-                </h2>
-              </div>
-
-              {/* Giant Countdown Clock */}
-              <div className="flex flex-col items-center">
-                <div
-                  className={`host-timer w-24 h-24 rounded-2xl border-4 flex flex-col items-center justify-center transition-all shadow-md ${
-                    timeRemaining <= 5
-                      ? 'border-rose-500 bg-rose-50 text-rose-700 animate-pulse'
-                      : 'border-petrolio bg-surface-soft text-ink'
-                  }`}
-                >
-                  <span className="font-mono font-black text-4xl">{timeRemaining}</span>
-                  <span className="text-[10px] uppercase font-bold text-muted">{lobby.seconds}</span>
-                </div>
-                <div className="mt-2 text-xs text-muted font-semibold">
-                  {lobby.answersSoFar}: <strong className="text-ink">{answersCount}</strong> / {playerCount}
-                </div>
-              </div>
-            </div>
-
-            {currentQuestion.mediaUrl && (
-              <figure className="host-question-image space-y-1">
-                <div className="w-full max-h-64 rounded-2xl overflow-hidden border border-line shadow-lg flex items-center justify-center bg-white">
-                  <FallbackImage src={currentQuestion.mediaUrl} alt={gameExperienceTranslations[language].questionImage} className="max-h-64 w-auto object-contain" placeholderClassName="h-48 w-full" />
-                </div>
-                <figcaption><ImageCredit attribution={currentQuestion.mediaAttribution} /></figcaption>
-              </figure>
-            )}
-
-            {typeHint && <p className="host-type-hint font-bold text-petrolio">{typeHint}</p>}
-            {/* 4 Interactive Answer Blocks */}
-            <div className="host-options grid grid-cols-1 md:grid-cols-2 gap-3">
-              {displayOrder(currentQuestion, currentQuestion.options).map((option, idx) => {
-                const colorKey = option.color;
-                const colorStyle = OPTION_COLORS[colorKey];
-                const shapeKey = option.shape;
-                const shapeSymbol = SHAPE_ICONS[shapeKey];
-
-                return (
-                  <div
-                    key={option.id}
-                    className={`host-option p-3 rounded-2xl border-2 flex items-center gap-3 transition shadow-lg ${colorStyle.border} ${colorStyle.bg}`}
-                  >
-                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-xl font-black ${colorStyle.badge}`}>
-                      {shapeSymbol}
-                    </div>
-                    <span className="host-option-text font-bold text-lg md:text-xl text-ink min-w-0">
-                      <span className="font-black">{String.fromCharCode(65 + idx)} · </span>{option.text}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Host Skip Button */}
-            <div className="host-actions flex justify-end pt-2">
-              <button
-                onClick={handleShowQuestionResults}
-                className="btn-primary flex items-center gap-2 px-5 py-3 rounded-xl text-sm cursor-pointer"
-              >
-                <SkipForward className="w-4 h-4" />
-                <span>{lobby.closeTime}</span>
-              </button>
-            </div>
-          </div>
+          <HostQuestion lobby={lobby} language={language} question={currentQuestion} index={currentQuestionIndex} total={totalQuestions} timeRemaining={timeRemaining}
+            answersCount={answersCount} playerCount={playerCount} typeHint={typeHint} onClose={handleShowQuestionResults} />
         )}
 
         {/* QUESTION RESULTS VIEW */}
         {status === 'question_results' && currentQuestion && (
-          <div className="host-results w-full max-w-4xl flex flex-col gap-3">
-            <div className="bg-white border border-line rounded-3xl p-6 md:p-8 shadow-lg backdrop-blur-md">
-              <span className="text-xs uppercase font-extrabold text-accent-ink tracking-wider mb-2 block">
-                {fill(lobby.resultsN, { n: currentQuestionIndex + 1 })}
-              </span>
-              <h2 className="text-xl md:text-2xl font-black text-ink mb-6">
-                {currentQuestion.text}
-              </h2>
-
-              {typeHint && <p className="font-bold text-petrolio mb-3">{typeHint}</p>}
-              {currentQuestion.type === 'ordering' && <div className="host-order mb-4">
-                <p className="font-black text-ink">{lobby.correctOrder}</p>
-                <ol className="list-decimal pl-6 font-bold text-ink text-lg">{currentQuestion.options.map(option => <li key={option.id}>{option.text}</li>)}</ol>
-                <p className="text-sm text-muted mt-1">{fill(lobby.orderExact, { correct: Object.values(currentAnswers).filter(a => a.isCorrect).length, answered: Object.keys(currentAnswers).length })}</p>
-              </div>}
-              {/* Answers Bar Chart */}
-              {currentQuestion.type !== 'ordering' && <div className="flex flex-col gap-3">
-                {currentQuestion.options.map((option, idx) => {
-                  const votes = Object.values(currentAnswers).filter(
-                    (a) => chosenIds(a).includes(option.id)
-                  ).length;
-                  const pct = playerCount > 0 ? Math.round((votes / playerCount) * 100) : 0;
-                  const colorKey = option.color;
-                  const colorStyle = OPTION_COLORS[colorKey];
-
-                  return (
-                    <div
-                      key={option.id}
-                      className={`p-4 rounded-xl border-2 flex items-center justify-between gap-4 relative overflow-hidden transition ${
-                        !isScored(currentQuestion) ? 'border-line bg-surface-soft'
-                        : option.isCorrect
-                          ? 'border-emerald-400 bg-emerald-50'
-                          : 'border-line bg-surface-soft opacity-70'
-                      }`}
-                    >
-                      {/* Vote bar fill */}
-                      <div
-                        className="absolute left-0 top-0 bottom-0 bg-petrolio/30 transition-all duration-700 pointer-events-none"
-                        style={{ width: `${pct}%` }}
-                      ></div>
-
-                      <div className="flex items-center gap-3 z-10">
-                        {!isScored(currentQuestion) ? null : option.isCorrect ? (
-                          <CheckCircle className="w-6 h-6 text-emerald-700 shrink-0" />
-                        ) : (
-                          <XCircle className="w-6 h-6 text-muted shrink-0" />
-                        )}
-                        <span className="font-bold text-ink text-base md:text-lg">
-                          {option.text}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2 z-10 font-bold">
-                        <span className="text-ink text-sm md:text-base">{fill(lobby.votes, { n: votes })}</span>
-                        <span className="text-xs text-muted">({pct}%)</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>}
-
-              {quiz.settings.showExplanation && currentQuestion.explanation && <p className="mt-4 text-petrolio">{currentQuestion.explanation}</p>}
-              {/* Next Action Button */}
-              <div className="host-actions mt-4 flex justify-end">
-                <button
-                  onClick={handleShowLeaderboard}
-                  className="btn-primary px-6 py-3 rounded-xl font-bold text-sm flex items-center gap-2 shadow-md transition cursor-pointer"
-                >
-                  <span>{lobby.partialRanking}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          </div>
+          <HostQuestionResults lobby={lobby} question={currentQuestion} index={currentQuestionIndex} answers={currentAnswers} playerCount={playerCount} typeHint={typeHint}
+            showExplanation={quiz.settings.showExplanation} onNext={handleShowLeaderboard} />
         )}
 
         {/* LEADERBOARD VIEW */}
         {status === 'leaderboard' && (
-          <div className="host-leaderboard w-full max-w-3xl flex flex-col gap-3">
-            <div className="bg-white border border-line rounded-3xl p-6 md:p-8 shadow-lg backdrop-blur-md">
-              <div className="host-leaderboard-heading flex flex-wrap items-center justify-between gap-3 mb-3 pb-3 border-b border-line">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-xl bg-mandarino/20 border border-mandarino/40 text-accent-ink">
-                    <Trophy className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h2 className="text-2xl font-black text-ink">{lobby.playersRanking}</h2>
-                    <p className="text-xs text-muted">
-                      {fill(lobby.afterQuestion, { n: currentQuestionIndex + 1, total: totalQuestions })}
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  onClick={handleNextStep}
-                  className="btn-primary px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-lg transition cursor-pointer"
-                >
-                  <span>
-                    {isVideo ? lobby.resumeVideo : currentQuestionIndex + 1 < totalQuestions ? lobby.nextQuestion : lobby.finalRanking}
-                  </span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              {teams && <div className="mb-4"><TeamRanking teams={teams} players={Object.values(players)} /></div>}
-              {/* Ranked list */}
-              <div className="host-ranking flex flex-col gap-2.5">
-                {Object.values(players)
-                  .sort((a, b) => b.score - a.score)
-                  .map((p, idx) => (
-                    <div
-                      key={p.id}
-                      className={`p-3.5 rounded-xl border flex items-center justify-between gap-4 transition ${
-                        idx === 0
-                          ? 'bg-mandarino/15 border-mandarino text-ink font-black'
-                          : idx === 1
-                          ? 'bg-surface-soft border-line text-ink font-bold'
-                          : idx === 2
-                          ? 'bg-mandarino/15 border-mandarino text-ink font-bold'
-                          : 'bg-surface-soft border-line text-muted'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <span className="w-7 text-center font-black text-sm text-accent-ink">
-                          #{idx + 1}
-                        </span>
-                        <span className="text-2xl">{p.avatar}</span>
-                        <span className="font-bold text-base">{p.name}</span>
-                        {p.streak > 1 && (
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-mandarino/20 text-accent-ink border border-mandarino/30 font-bold">
-                            🔥 {fill(lobby.streakRun, { n: p.streak })}
-                          </span>
-                        )}
-                      </div>
-
-                      <span className="flex items-center gap-2"><span className="font-mono font-black text-lg text-ink">
-                        {p.score.toLocaleString()} pt
-                      </span>{removeButton(p)}</span>
-                    </div>
-                  ))}
-              </div>
-            </div>
-          </div>
+          <HostLeaderboard lobby={lobby} players={players} teams={teams} index={currentQuestionIndex} total={totalQuestions} isVideo={isVideo} removeButton={removeButton} onNext={handleNextStep} />
         )}
 
         {/* FINISHED PODIUM VIEW */}
