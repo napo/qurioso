@@ -7,6 +7,7 @@ import { PLAYER_CREDENTIAL_TTL_MS } from '../src/types/playerCredential';
 import { MAX_ASSIGNMENT_BYTES, MAX_MESSAGE_BYTES, MAX_PLAYERS, ProtocolError, check, object, id, pin as validatePin,
   player as validatePlayer, session as validateSession, videoQuizDefinition, assignmentQuizDefinition, assignmentSubmission } from './sessionProtocol';
 import { ASSIGNMENT_GRACE_MS, assignmentFeedback, assignmentOpen, assignmentTotals, assignmentView, deadlineAllowed, gradeAssignmentAnswer } from './assignments';
+import { clientKey, createLimiter } from './rateLimit';
 import { flushAssignments, saveAssignments } from './persistence';
 import { REMOVED, bearer, creationTokens, deviceCode, publicAccess, publicSockets, runtime, secret, sessionClients, sessions, type Room } from './roomStore';
 import { allowedOrigin, broadcast, broadcastState, envelope, presenterDevice, reader, receiveAnswer, requireHost, requirePlayer, roomFor, startRound, remember, updateRoom } from './rooms';
@@ -54,6 +55,17 @@ export function installApi(app: express.Express) {
     res.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     if (req.method === 'OPTIONS') { res.sendStatus(204); return; }
+    next();
+  });
+  // Generous enough for a class sharing one address (30 joins, a burst of answers), tight enough to stop a script.
+  const limits = [
+    { match: /^\/api\/session\/\d{6}\/join$/, hit: createLimiter(60, 60_000) },
+    { match: /^\/api\/session\/\d{6}\/(?:answer|assignment\/answer)$/, hit: createLimiter(600, 60_000) },
+  ];
+  app.use((req, res, next) => {
+    const limit = req.method === 'POST' ? limits.find(({ match }) => match.test(req.path)) : undefined;
+    const wait = limit?.hit(clientKey(req, publicAccess.isPublic(req)));
+    if (wait) { res.set('Retry-After', String(wait)).status(429).json({ error: 'Too many requests, try again shortly' }); return; }
     next();
   });
   const smallJson = express.json({ limit: MAX_MESSAGE_BYTES, strict: true });
