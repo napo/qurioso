@@ -111,7 +111,7 @@ export function installApi(app: express.Express) {
     check(session.mode !== 'assignment', 'Homework has its own creation request');
     const videoQuiz = session.mode === 'video' ? videoQuizDefinition(body.videoQuiz) : undefined;
     if (videoQuiz) check(session.status === 'lobby' && videoQuiz.id === session.quizId && videoQuiz.questions.length === session.totalQuestions, 'Invalid video setup');
-    const room: Room = { session, videoQuiz, openedQuestions: 0, hostToken: credential!, playerTokens: new Map(), playerExpiries: new Map(), roundPlayers: structuredClone(session.players), revision: 0, sequence: 0, operations: new Map(), removed: new Set(), removedTokens: new Set(), assignmentAnswers: {}, devices: new Map() };
+    const room: Room = { session, videoQuiz, openedQuestions: 0, hostToken: credential!, playerTokens: new Map(), playerExpiries: new Map(), roundPlayers: structuredClone(session.players), revision: 0, sequence: 0, operations: new Map(), removed: new Set(), removedTokens: new Set(), assignmentAnswers: {}, devices: new Map(), lastActivity: Date.now() };
     if (body.operationId !== undefined) id(body.operationId);
     if (session.status === 'question') startRound(room);
     remember(room, body.operationId, body.session, body.revision);
@@ -236,7 +236,7 @@ export function installApi(app: express.Express) {
     check(deadlineAllowed(session.assignment!.deadline), 'Invalid deadline');
     check(!sessions.has(session.pin), 'PIN in use');
     const room: Room = { session: { ...session, currentQuestion: undefined, answersForCurrentQuestion: {} }, assignmentQuiz: quiz, assignmentAnswers: {}, devices: new Map(), openedQuestions: 0,
-      hostToken: credential!, playerTokens: new Map(), playerExpiries: new Map(), roundPlayers: {}, revision: 0, sequence: 0, operations: new Map(), removed: new Set(), removedTokens: new Set() };
+      hostToken: credential!, playerTokens: new Map(), playerExpiries: new Map(), roundPlayers: {}, revision: 0, sequence: 0, operations: new Map(), removed: new Set(), removedTokens: new Set(), lastActivity: Date.now() };
     creationTokens.delete(credential!);
     sessions.set(session.pin, room);
     sessionClients.set(session.pin, new Set());

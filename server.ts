@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import os from 'os';
 import { announceHomework, flushAssignments, restoreAssignments } from './server/persistence';
 import { parentPort, runtime, sessions } from './server/roomStore';
-import { roomFor } from './server/rooms';
+import { roomFor, sweepIdleRooms } from './server/rooms';
 import { installApi } from './server/routes';
 import { attachWsUpgrade, wss } from './server/websocket';
 
@@ -24,7 +24,7 @@ runtime.listeningPort = requestedPort;
 
 restoreAssignments();
 // Deadlines pass with nobody connected: check every minute.
-setInterval(() => { for (const pin of sessions.keys()) roomFor(pin); announceHomework(); }, 60_000).unref();
+setInterval(() => { for (const pin of sessions.keys()) roomFor(pin, false); sweepIdleRooms(); announceHomework(); }, 60_000).unref();
 process.on('SIGTERM', () => { flushAssignments(); process.exit(0); });
 process.on('beforeExit', flushAssignments);
 installApi(app);
