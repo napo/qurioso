@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { once } from 'node:events';
 import { clientKey, createLimiter } from '../server/rateLimit';
 
 test('requests over the limit wait until the window ends, then pass again', () => {
@@ -40,4 +41,28 @@ test('a script hammering join is slowed down with 429 and Retry-After', { timeou
   assert.equal(statuses.slice(0, 60).includes(429), false);
   assert.equal(statuses[69], 429);
   assert.ok(Number(retry) > 0);
+});
+
+import { WebSocket } from 'ws';
+
+test('a socket flooding messages is closed, and ordinary use is unaffected', { timeout: 25000 }, async t => {
+  const { base } = await startLanServer(t);
+  const open = async () => {
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws');
+    t.after(() => ws.terminate());
+    await once(ws, 'open');
+    return ws;
+  };
+  const flood = await open();
+  const closed = once(flood, 'close');
+  for (let i = 0; i < 260; i++) flood.send(JSON.stringify({ type: 'REQUEST_SESSION_SYNC' }));
+  const [code, reason] = await closed;
+  assert.equal(code, 1008);
+  assert.equal(reason.toString(), 'Too many messages');
+  // Ordinary use of a fresh socket is unaffected.
+  const calm = await open();
+  const reply = new Promise<string>(resolve => calm.on('message', data => { const { type } = JSON.parse(data.toString()); if (type === 'ERROR') resolve(type); }));
+  calm.send(JSON.stringify({ type: 'REQUEST_SESSION_SYNC' }));
+  assert.equal(await reply, 'ERROR');
+  assert.equal(calm.readyState, WebSocket.OPEN);
 });

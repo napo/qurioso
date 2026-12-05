@@ -2,14 +2,22 @@ import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { MAX_MESSAGE_BYTES, ProtocolError, check, object, id, pin as validatePin } from './sessionProtocol';
 import { ConnectedClient, matches, publicAccess, publicSockets, sessionClients, token } from './roomStore';
+import { clientKey, createLimiter } from './rateLimit';
 import { allowedOrigin, broadcast, envelope, presenterDevice, receiveAnswer, requireHost, requirePlayer, roomFor, send, updateRoom } from './rooms';
 
 export const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false });
+// A class reconnecting after a Wi-Fi drop opens many sockets from one address at once: generous, but not unlimited.
+const connectionLimit = createLimiter(120, 60_000);
+/** Per socket, in a 10 second window: ordinary play sends a handful of messages, so this only stops a flood. */
+export const MESSAGES_PER_WINDOW = 200, REACTIONS_PER_WINDOW = 10, MESSAGE_WINDOW_MS = 10_000;
 export function attachWsUpgrade(httpServer: http.Server) {
   httpServer.on('upgrade', (request, socket, head) => {
     try {
       const url = new URL(request.url || '', `http://${request.headers.host || 'localhost'}`);
       if (url.pathname !== '/ws') return; // Vite owns its HMR upgrade path.
+      if (connectionLimit(clientKey(request, publicAccess.isPublic(request)))) {
+        socket.end('HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nConnection: close\r\n\r\n'); return;
+      }
       if (publicAccess.isPublic(request)) {
         if (!publicAccess.originAllowed(request)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
         wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws, request)); return;
@@ -31,8 +39,10 @@ wss.on('connection', (ws: WebSocket, request: http.IncomingMessage) => {
   const deadline = setTimeout(() => ws.close(1008, 'Registration required'), 10000);
   deadline.unref();
   ws.on('error', () => {}); // Includes maxPayload violations; ws closes with 1009.
+  const messageLimit = createLimiter(MESSAGES_PER_WINDOW, MESSAGE_WINDOW_MS), reactionLimit = createLimiter(REACTIONS_PER_WINDOW, MESSAGE_WINDOW_MS);
   ws.on('message', (message, isBinary) => {
     try {
+      if (messageLimit('messages')) { ws.close(1008, 'Too many messages'); return; }
       if (publicShare && publicAccess.snapshot() !== publicShare) { ws.close(1008, 'Internet sharing stopped'); return; }
       if (isBinary) throw new ProtocolError(400, 'Text messages required');
       let parsed: unknown;
@@ -81,6 +91,7 @@ wss.on('connection', (ws: WebSocket, request: http.IncomingMessage) => {
       }
       if (data.type === 'REACTION') {
         if (client.role !== 'player' || data.playerId !== client.playerId) throw new ProtocolError(403, 'Player identity mismatch');
+        if (reactionLimit('reactions')) throw new ProtocolError(429, 'Too many reactions');
         check(typeof data.emoji === 'string' && ['👏', '🎉', '🔥', '❤️', '👍', '😮'].includes(data.emoji));
         broadcast(client.pin, { type: 'REACTION', pin: client.pin, playerId: client.playerId, emoji: data.emoji }); return;
       }
