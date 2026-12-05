@@ -86,6 +86,7 @@ const de: Text = {
   csvHeaders: 'Platz|Name|Gesamtpunkte|Richtige Antworten|Genauigkeit %|Gesamtzeit (s)', exportFile: 'rangliste',
   scanPhone: 'Mit dem Smartphone scannen', copyDirect: 'Direktlink mit PIN kopieren', openTestTab: 'Teilnehmeransicht in einem Testtab öffnen',
 };
+export type LobbyText = Text;
 export const lobbyTranslations: Record<Language, Text> = { it, en, de };
 
 /** Localized text for a presenter recovery status; the service message stays as fallback. */

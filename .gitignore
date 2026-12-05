@@ -9,3 +9,6 @@ coverage/
 
 release-desktop/
 desktop/cloudSecrets.cjs
+
+output/
+tmp/
