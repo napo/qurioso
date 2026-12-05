@@ -34,6 +34,8 @@ export interface Room {
   assignmentAnswers: Record<string, AssignmentProgress>;
   /** Random device code sent with each join. It never leaves the server: the presenter sees only who shares a device. */
   devices: Map<string, string>;
+  /** Last request or message from anyone in the room; an abandoned room is swept once it stays idle with nobody connected. */
+  lastActivity: number;
 }
 export const REMOVED = 'Removed by the presenter';
 export interface ConnectedClient {

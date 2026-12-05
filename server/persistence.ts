@@ -41,7 +41,7 @@ export function restoreAssignments() {
         playerTokens: new Map((record.playerTokens as [string, unknown][]).map(([player, token]) => [id(player), credential(token)])),
         playerExpiries: new Map((record.playerExpiries as [string, number][]).map(([player, expiry]) => [id(player), Number(expiry)])),
         removed: new Set((record.removed as string[]).map(player => id(player))), removedTokens: new Set((record.removedTokens as unknown[]).map(credential)),
-        roundPlayers: {}, revision: 0, sequence: 0, operations: new Map() });
+        roundPlayers: {}, revision: 0, sequence: 0, operations: new Map(), lastActivity: Date.now() });
       sessionClients.set(session.pin, new Set());
     } catch (error) { console.error('Unable to restore a homework record:', error instanceof Error ? error.message : String(error)); }
   }

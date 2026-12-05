@@ -14,10 +14,11 @@ import { assignmentOpen } from './assignments';
 import { saveAssignments } from './persistence';
 import { REMOVED, matches, bearer, publicAccess, secret, sessionClients, sessions, type Room } from './roomStore';
 
-export function roomFor(pin: string): Room {
+export function roomFor(pin: string, touch = true): Room {
   validatePin(pin);
   const room = sessions.get(pin);
   if (!room) throw new ProtocolError(404, 'Session not found');
+  if (touch) room.lastActivity = Date.now();
   // Homework ends by itself at the deadline: nobody has to be connected for it to close.
   if (room.assignmentQuiz && room.session.status !== 'finished' && !assignmentOpen(room.session)) {
     room.session.status = 'finished'; room.sequence++; saveAssignments();
@@ -238,4 +239,14 @@ export function receiveAnswer(room: Room, value: unknown, credential: unknown, r
   broadcast(session.pin, { type: 'PLAYER_ANSWER', pin: session.pin, playerId, ...answer, roundId: session.roundId, questionStartTime: session.questionStartTime }, true);
   broadcastState(room);
   return true;
+}
+
+export const ROOM_IDLE_MS = 3 * 60 * 60 * 1000;
+/** Drops games nobody has touched for a long time and nobody is connected to, so abandoned rooms never exhaust the session limit. Homework has its own deadline. */
+export function sweepIdleRooms(now = Date.now(), maxIdleMs = ROOM_IDLE_MS) {
+  for (const [pin, room] of sessions) {
+    if (room.assignmentQuiz || now - room.lastActivity < maxIdleMs || sessionClients.get(pin)?.size) continue;
+    sessions.delete(pin);
+    sessionClients.delete(pin);
+  }
 }
